@@ -135,26 +135,34 @@ class ScanOutput:
     files_scanned: int = 0
 
 
+# ASCII newlines only. str.splitlines() also breaks on U+0085, U+2028, and
+# U+2029 and discards those characters, which would hide them from non-ascii mode.
+_ASCII_NEWLINES = re.compile(r"\r\n|\n|\r")
+
+
 def expand_inputs(raw_paths: list[str]) -> list[Path]:
     """Expand globs and reject paths that do not exist.
 
-    An empty list means the current directory. A pattern is treated as a glob
-    when it contains ``*``, ``?``, or ``[``.
+    An empty list means the current directory. An argument that already exists
+    is that file or directory, even when the name contains ``*``, ``?``, or
+    ``[`` (for example ``pages/[id]/note.txt`` passed by pre-commit). Glob
+    expansion runs only when the literal path is absent.
     """
     if not raw_paths:
         raw_paths = ["."]
     expanded: list[Path] = []
     for raw in raw_paths:
+        path = Path(raw)
+        if path.exists():
+            expanded.append(path)
+            continue
         if any(char in raw for char in "*?["):
             matches = sorted(glob.glob(raw, recursive=True))
             if not matches:
                 raise UsageError(f"no matches for glob: {raw}")
             expanded.extend(Path(match) for match in matches)
-        else:
-            path = Path(raw)
-            if not path.exists():
-                raise UsageError(f"path not found: {raw}")
-            expanded.append(path)
+            continue
+        raise UsageError(f"path not found: {raw}")
     return expanded
 
 
@@ -338,8 +346,18 @@ def _read_text(
         return None
 
 
+def _split_lines(text: str) -> list[str]:
+    """Split on LF, CR, and CRLF. Every other character stays in a line."""
+    if text == "":
+        return []
+    lines = _ASCII_NEWLINES.split(text)
+    if lines[-1] == "" and text.endswith(("\n", "\r")):
+        lines.pop()
+    return lines
+
+
 def _scan_text(text: str, path: str, prepared: _Prepared) -> list[Finding]:
-    lines = text.splitlines()
+    lines = _split_lines(text)
     header = lines[: prepared.config.file_ignore_scan_lines]
     marker = prepared.config.file_ignore
     if marker and any(_line_is_file_ignore(line, marker) for line in header):

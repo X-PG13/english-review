@@ -35,6 +35,22 @@ def test_contiguous_run_and_separate_runs() -> None:
     assert findings[0].snippet == text
 
 
+def test_unicode_line_separators_stay_visible() -> None:
+    for codepoint in (0x85, 0x2028, 0x2029):
+        separator = chars(codepoint)
+        text = "a" + separator + "b"
+        assert findings_in_text(text, Config()) == []
+        findings = findings_in_text(text, Config(mode="non-ascii"))
+        assert len(findings) == 1
+        assert findings[0].line == 1
+        assert separator in findings[0].text
+        mixed = "a" + separator + chars(HAN)
+        han = findings_in_text(mixed, Config())
+        assert len(han) == 1
+        assert han[0].text == chars(HAN)
+        assert han[0].column == 3
+
+
 def test_line_numbers_columns_and_crlf() -> None:
     text = "first\r\nsecond" + chars(HAN)
     findings = findings_in_text(text, Config())

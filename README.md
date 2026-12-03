@@ -31,7 +31,7 @@ english-review --mode cjk --format json src
 english-review --exclude 'generated/**' .
 ```
 
-Paths may be files, directories, or globs (`*`, `?`, `[]`, and `**`). Directories are recursive. With no paths, the current directory is scanned.
+Paths may be files, directories, or globs (`*`, `?`, `[]`, and `**`). Directories are recursive. With no paths, the current directory is scanned. An argument that already exists is scanned as that path, even when the name contains `*`, `?`, or `[` (such as `pages/[id]/note.txt`). Globs expand only when the literal path is absent.
 
 A hit is printed as `path:line:col: <text>` plus the surrounding line when it is longer than the match:
 
@@ -39,7 +39,7 @@ A hit is printed as `path:line:col: <text>` plus the surrounding line when it is
 notes.md:4:7: <offending run>  (<line snippet>)
 ```
 
-`line` and `col` are 1-based. The column counts Unicode code points, not bytes or UTF-16 units. Non-ASCII whitespace (such as the ideographic space) is shown as a `\uXXXX` escape so it stays visible.
+`line` and `col` are 1-based. The column counts Unicode code points, not bytes or UTF-16 units. Lines break on LF, CR, and CRLF only. Next Line (U+0085), line separator (U+2028), and paragraph separator (U+2029) stay in the line so `--mode non-ascii` can flag them. Non-ASCII whitespace (such as the ideographic space) is shown as a `\uXXXX` escape so it stays visible.
 
 JSON output (`--format json`) looks like this. The `\u` escapes below are how this README stays ASCII; a real report contains the characters themselves.
 

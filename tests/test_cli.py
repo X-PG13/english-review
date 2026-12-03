@@ -83,6 +83,49 @@ def test_missing_path_and_empty_glob(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert "no matches for glob" in capsys.readouterr().err
 
 
+def test_existing_bracket_path_is_not_expanded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    literal = tmp_path / "pages" / "[id]"
+    literal.mkdir(parents=True)
+    (literal / "note.txt").write_text(chars(HAN) + "\n", encoding="utf-8")
+    decoy = tmp_path / "pages" / "i"
+    decoy.mkdir()
+    (decoy / "note.txt").write_text("english\n", encoding="utf-8")
+    assert main(["--no-config", "pages/[id]/note.txt"]) == 1
+    output = capsys.readouterr().out
+    assert "pages/[id]/note.txt:1:1:" in output
+    assert "pages/i/note.txt" not in output
+
+
+def test_bracket_glob_expands_only_when_the_literal_is_absent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pages" / "i").mkdir(parents=True)
+    (tmp_path / "pages" / "i" / "note.txt").write_text(chars(HAN), encoding="utf-8")
+    assert main(["--no-config", "pages/[id]/note.txt"]) == 1
+    assert "pages/i/note.txt:1:1:" in capsys.readouterr().out
+
+
+def test_non_ascii_mode_flags_a_unicode_line_separator(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sep.txt").write_text("a" + chars(0x2028) + "b\n", encoding="utf-8")
+    assert main(["--no-config", "--mode", "non-ascii", "--format", "json", "sep.txt"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert chars(0x2028) in payload["findings"][0]["text"]
+    assert main(["--no-config", "sep.txt"]) == 0
+
+
 def test_glob_scans_matches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
