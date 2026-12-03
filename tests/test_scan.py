@@ -249,7 +249,10 @@ def test_directory_symlinks_are_not_followed_unless_named(tmp_path: Path) -> Non
     project = tmp_path / "proj"
     project.mkdir()
     (project / "ok.txt").write_text("english\n", encoding="utf-8")
-    (project / "link").symlink_to(outside, target_is_directory=True)
+    try:
+        (project / "link").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
     walked = scan([project], Config(), project_root=project, display_root=project)
     assert walked.findings == []
     named = scan([project / "link"], Config(), project_root=project, display_root=project)

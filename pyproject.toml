@@ -33,6 +33,7 @@ dependencies = [
 dev = [
     # pytest 9 requires Python 3.10; keep 3.9 in the CI matrix.
     "pytest>=7.4,<9",
+    "pytest-cov>=5",
     # Pin the formatter so CI matches the committed layout.
     "ruff==0.17.6",
 ]
