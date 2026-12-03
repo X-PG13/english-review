@@ -7,6 +7,7 @@ that tag.
 
 ## Unreleased
 
+- CI covers Python 3.9 through 3.14, plus macOS and Windows, and keeps coverage of `english_review` at or above 85 percent.
 - `--suggest` and `--fix` rewrite fullwidth and Chinese punctuation to ASCII. `--format sarif` emits SARIF 2.1.0.
 - `[[tool.english-review.overrides]]` selects a detection mode per path. A composite GitHub Action runs the checker.
 - Inside a git repository, directories are listed with `git ls-files`. `--no-git` walks the tree.
