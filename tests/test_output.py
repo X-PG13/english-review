@@ -32,6 +32,30 @@ def test_suggest_and_fix_punctuation(
     assert path.read_text(encoding="utf-8") == "hello,\n"
 
 
+def test_fix_keeps_ignored_lines_and_crlf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "note.txt"
+    ignored = "keep" + chars(COMMA) + "  # english-review: ignore\r\n"
+    flagged = "show" + chars(COMMA) + "\r\n"
+    path.write_bytes((ignored + flagged).encode("utf-8"))
+    assert main(["--no-config", "--fix", "note.txt"]) == 0
+    data = path.read_bytes()
+    assert b"\r\n" in data
+    text = data.decode("utf-8")
+    assert "keep" + chars(COMMA) in text
+    assert "show," in text
+
+
+def test_fix_utf16_bom(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "wide.txt"
+    path.write_bytes(("hello" + chars(COMMA) + "\n").encode("utf-16"))
+    assert main(["--no-config", "--fix", "wide.txt"]) == 0
+    data = path.read_bytes()
+    assert data.startswith((b"\xff\xfe", b"\xfe\xff"))
+    assert data.decode("utf-16") == "hello,\n"
+
+
 def test_fix_leaves_han(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

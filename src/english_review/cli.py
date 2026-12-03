@@ -10,7 +10,7 @@ from pathlib import Path
 from english_review import __version__
 from english_review.baseline import fingerprint, load_baseline, stale_entries, write_baseline
 from english_review.config import UsageError, load_config
-from english_review.punct import REPLACEMENTS, apply_replacements
+from english_review.punct import REPLACEMENTS
 from english_review.ranges import MODES, format_ranges
 from english_review.scan import Finding, ScanOutput, expand_inputs, scan
 from english_review.vcs import changed_lines, git_root
@@ -368,30 +368,64 @@ def _findings_without_pure_punctuation(findings: list[Finding]) -> list[Finding]
 
 
 def _apply_fixes(result: ScanOutput) -> None:
-    paths: list[str] = []
-    seen: set[str] = set()
+    positions: dict[str, set[tuple[int, int]]] = {}
     for finding in result.findings:
-        if finding.line == 0 or finding.path in seen:
+        if finding.line <= 0:
             continue
-        if any(ord(char) in REPLACEMENTS for char in finding.text):
-            seen.add(finding.path)
-            paths.append(finding.path)
-    for raw in paths:
+        column = finding.column
+        for char in finding.text:
+            if ord(char) in REPLACEMENTS:
+                positions.setdefault(finding.path, set()).add((finding.line, column))
+            column += 1
+    for raw, spots in positions.items():
         path = Path(raw)
         try:
-            original = path.read_text(encoding="utf-8")
+            original, encoding = _read_fix_text(path)
         except (OSError, UnicodeError) as exc:
             _write_stderr(f"english-review: cannot fix {raw}: {exc}\n")
             continue
-        updated, count = apply_replacements(original)
+        updated, count = _replace_at(original, spots)
         if count == 0:
             continue
         try:
-            path.write_text(updated, encoding="utf-8")
+            _write_fix_text(path, updated, encoding)
         except OSError as exc:
             _write_stderr(f"english-review: cannot fix {raw}: {exc}\n")
             continue
         _write_stderr(f"english-review: fixed {count} punctuation mark(s) in {raw}\n")
+
+
+def _read_fix_text(path: Path) -> tuple[str, str]:
+    """Read text without translating newlines, keeping a BOM encoding."""
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16"), "utf-16"
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data.decode("utf-8-sig"), "utf-8-sig"
+    return data.decode("utf-8"), "utf-8"
+
+
+def _write_fix_text(path: Path, text: str, encoding: str) -> None:
+    path.write_bytes(text.encode(encoding))
+
+
+def _replace_at(text: str, spots: set[tuple[int, int]]) -> tuple[str, int]:
+    """Replace characters at 1-based line/column positions. Newlines stay put."""
+    lines = text.splitlines(keepends=True)
+    count = 0
+    for line_number, column in spots:
+        if line_number < 1 or line_number > len(lines):
+            continue
+        line = lines[line_number - 1]
+        index = column - 1
+        if index < 0 or index >= len(line):
+            continue
+        replacement = REPLACEMENTS.get(ord(line[index]))
+        if replacement is None:
+            continue
+        lines[line_number - 1] = line[:index] + replacement + line[index + 1 :]
+        count += 1
+    return "".join(lines), count
 
 
 def visible(text: str) -> str:
