@@ -79,6 +79,49 @@ def test_baseline_hides_recorded_findings_and_update_rewrites(
     assert main(["--no-config", "--baseline", str(baseline), "."]) == 1
 
 
+def test_diff_decodes_quoted_non_ascii_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path)
+    name = chars(HAN) + ".txt"
+    tracked = repo / name
+    tracked.write_text("english\n", encoding="utf-8")
+    _git(repo, "add", "--", name)
+    _git(repo, "commit", "-m", "add named file")
+    tracked.write_text("english\n" + chars(HAN) + "\n", encoding="utf-8")
+    monkeypatch.chdir(repo)
+    assert main(["--no-config", "--diff", "."]) == 1
+
+
+def test_git_scan_skips_builtin_junk_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path)
+    nested = repo / "node_modules"
+    nested.mkdir()
+    generated = nested / "generated.txt"
+    generated.write_text(chars(HAN) + "\n", encoding="utf-8")
+    _git(repo, "add", "-f", "node_modules/generated.txt")
+    _git(repo, "commit", "-m", "vendor file")
+    monkeypatch.chdir(repo)
+    assert main(["--no-config", "."]) == 0
+    assert main(["--no-config", "--no-git", "."]) == 0
+    assert main(["--no-config", "node_modules/generated.txt"]) == 1
+
+
+def test_diff_scans_changed_utf16_files_git_calls_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path)
+    path = repo / "wide.txt"
+    path.write_bytes("hello\n".encode("utf-16"))
+    _git(repo, "add", "wide.txt")
+    _git(repo, "commit", "-m", "wide")
+    path.write_bytes(("hello\n" + chars(HAN) + "\n").encode("utf-16"))
+    monkeypatch.chdir(repo)
+    assert main(["--no-config", "--diff", "."]) == 1
+
+
 def test_diff_outside_git_is_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

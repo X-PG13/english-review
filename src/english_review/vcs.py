@@ -11,6 +11,40 @@ from english_review.config import UsageError
 _HUNK = re.compile(r"\+(\d+)(?:,(\d+))?")
 
 
+def unquote_git_path(text: str) -> str:
+    """Undo Git's C-style quoting of non-ASCII paths.
+
+    ``"b/\\344\\270\\255.txt"`` becomes ``b/`` plus the UTF-8 path. Unquoted
+    paths are returned unchanged.
+    """
+    raw = text.strip()
+    if len(raw) < 2 or raw[0] != '"' or raw[-1] != '"':
+        return raw
+    body = raw[1:-1]
+    data = bytearray()
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char == "\\" and index + 3 < len(body) and body[index + 1 : index + 4].isdigit():
+            data.append(int(body[index + 1 : index + 4], 8))
+            index += 4
+            continue
+        if char == "\\" and index + 1 < len(body):
+            data.append(ord(body[index + 1]))
+            index += 2
+            continue
+        data.append(ord(char))
+        index += 1
+    return data.decode("utf-8", "surrogateescape")
+
+
+def _strip_diff_prefix(name: str) -> str:
+    decoded = unquote_git_path(name)
+    if decoded.startswith(("b/", "a/")):
+        return decoded[2:]
+    return decoded
+
+
 def git_root(start: Path) -> Path | None:
     """Return the repository root that contains ``start``, if git says so."""
     try:
@@ -81,16 +115,30 @@ def changed_lines(root: Path, ref: str) -> dict[Path, set[int] | None]:
         raise UsageError(detail)
     mapping: dict[Path, set[int] | None] = {}
     current: Path | None = None
+    pending_binary: Path | None = None
     for line in diff.stdout.decode("utf-8", "surrogateescape").splitlines():
+        if line.startswith("diff --git "):
+            pending_binary = _b_side(root, line)
+            current = None
+            continue
+        if line.startswith("Binary files ") and pending_binary is not None:
+            # Git hides hunks for UTF-16 and other encodings it calls binary.
+            # Scan the whole file instead of dropping the change.
+            mapping[pending_binary] = None
+            current = None
+            continue
         if line.startswith("+++ "):
-            name = line[4:].strip()
+            name = _strip_diff_prefix(line[4:].strip())
             if name == "/dev/null":
                 current = None
                 continue
-            if name.startswith(("b/", "b\\")):
-                name = name[2:]
-            current = (root / name).resolve()
+            try:
+                current = (root / name).resolve()
+            except OSError:
+                current = None
+                continue
             mapping.setdefault(current, set())
+            pending_binary = None
             continue
         if current is None or not line.startswith("@@"):
             continue
@@ -102,7 +150,8 @@ def changed_lines(root: Path, ref: str) -> dict[Path, set[int] | None]:
         if count <= 0:
             continue
         lines = mapping[current]
-        assert lines is not None
+        if lines is None:
+            continue
         lines.update(range(start, start + count))
     others = git_list_files(root)
     if others is not None:
@@ -115,6 +164,48 @@ def changed_lines(root: Path, ref: str) -> dict[Path, set[int] | None]:
             if tracked is not None and resolved not in tracked and resolved not in mapping:
                 mapping[resolved] = None
     return mapping
+
+
+def _b_side(root: Path, header: str) -> Path | None:
+    """Return the destination path from a ``diff --git`` header."""
+    rest = header[len("diff --git ") :]
+    paths = _split_git_header_paths(rest)
+    if len(paths) != 2:
+        return None
+    try:
+        return (root / _strip_diff_prefix(paths[1])).resolve()
+    except OSError:
+        return None
+
+
+def _split_git_header_paths(text: str) -> list[str]:
+    paths: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        while index < length and text[index] == " ":
+            index += 1
+        if index >= length:
+            break
+        if text[index] == '"':
+            end = index + 1
+            while end < length:
+                if text[end] == "\\" and end + 1 < length:
+                    end += 2
+                    continue
+                if text[end] == '"':
+                    end += 1
+                    break
+                end += 1
+            paths.append(text[index:end])
+            index = end
+            continue
+        end = index
+        while end < length and text[end] != " ":
+            end += 1
+        paths.append(text[index:end])
+        index = end
+    return paths
 
 
 def _cached_files(root: Path) -> set[Path] | None:

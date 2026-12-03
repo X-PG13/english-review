@@ -323,6 +323,9 @@ def _walk_git(
             resolved.relative_to(prefix)
         except (OSError, ValueError):
             continue
+        relative = _relative(candidate, root)
+        if any(_skip_dirname(part) for part in relative.split("/")[:-1]):
+            continue
         if only_lines is not None and resolved not in only_lines:
             continue
         _consider_file(
