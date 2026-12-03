@@ -8,9 +8,11 @@ import sys
 from pathlib import Path
 
 from english_review import __version__
+from english_review.baseline import fingerprint, load_baseline, stale_entries, write_baseline
 from english_review.config import UsageError, load_config
 from english_review.ranges import MODES, format_ranges
 from english_review.scan import Finding, ScanOutput, expand_inputs, scan
+from english_review.vcs import changed_lines, git_root
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -110,6 +112,31 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print the version and exit",
     )
+    parser.add_argument(
+        "--no-git",
+        action="store_true",
+        help="walk directories instead of asking git ls-files",
+    )
+    parser.add_argument(
+        "--diff",
+        nargs="?",
+        const="HEAD",
+        default=None,
+        metavar="REF",
+        help="only report lines changed versus REF (default HEAD)",
+    )
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        help="ignore findings that are already recorded in this JSON file",
+    )
+    parser.add_argument(
+        "--update-baseline",
+        type=Path,
+        default=None,
+        help="write the current findings to this JSON file and exit 0",
+    )
     return parser
 
 
@@ -143,23 +170,43 @@ def main(argv: list[str] | None = None) -> int:
         for pattern in (*args.include, *args.exclude):
             if pattern.strip() == "":
                 raise UsageError("include and exclude patterns must be non-empty")
+        if args.baseline is not None and args.update_baseline is not None:
+            raise UsageError("pass only one of --baseline and --update-baseline")
         paths = expand_inputs(list(args.paths))
+        only_lines = None
+        if args.diff is not None:
+            root = git_root(Path.cwd())
+            if root is None:
+                raise UsageError("--diff requires a git repository")
+            only_lines = changed_lines(root, args.diff)
         result = scan(
             paths,
             config,
             project_root=loaded.project_root,
             display_root=Path.cwd(),
+            use_git=not args.no_git,
+            only_lines=only_lines,
         )
+        if args.update_baseline is not None:
+            write_baseline(args.update_baseline, result.findings)
+        elif args.baseline is not None:
+            known = load_baseline(args.baseline)
+            for path, line, column, _text in stale_entries(known, result.findings):
+                result.warnings.append(f"stale baseline entry: {path}:{line}:{column}")
+            result.findings = [item for item in result.findings if fingerprint(item) not in known]
     except UsageError as exc:
         _write_stderr(f"english-review: {exc}\n")
         return 2
-    return _emit(
+    status = _emit(
         result,
         mode=config.mode,
         fmt=args.format,
         quiet=args.quiet,
         verbose=args.verbose,
     )
+    if args.update_baseline is not None:
+        return 0
+    return status
 
 
 def _emit(result: ScanOutput, *, mode: str, fmt: str, quiet: bool, verbose: bool) -> int:

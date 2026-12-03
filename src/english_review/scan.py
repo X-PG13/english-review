@@ -13,6 +13,7 @@ from english_review.config import Config, UsageError, compile_line_patterns
 from english_review.decode import decode_bytes
 from english_review.globmatch import GlobMatcher
 from english_review.ranges import is_flagged
+from english_review.vcs import git_list_files, git_root
 
 # Directory names that are never descended into. A file passed explicitly on
 # the command line is still scanned, even if it lives under one of these.
@@ -174,12 +175,16 @@ def scan(
     *,
     project_root: Path,
     display_root: Path | None = None,
+    use_git: bool = True,
+    only_lines: dict[Path, set[int] | None] | None = None,
 ) -> ScanOutput:
     """Scan ``paths`` (files or directories) under ``config``.
 
     Include and exclude patterns match paths relative to ``project_root``.
     Finding paths are displayed relative to ``display_root`` (the working
-    directory by default).
+    directory by default). Inside a git repository, directories are listed
+    with ``git ls-files`` unless ``use_git`` is false. ``only_lines`` limits
+    content findings to those resolved paths (``None`` scans every line).
     """
     shown_from = display_root or project_root
     prepared = _Prepared.from_config(config)
@@ -187,7 +192,16 @@ def scan(
     seen: set[Path] = set()
     for path in paths:
         if path.is_dir():
-            _walk_directory(path, prepared, project_root, shown_from, seen, output)
+            _walk_directory(
+                path,
+                prepared,
+                project_root,
+                shown_from,
+                seen,
+                output,
+                use_git=use_git,
+                only_lines=only_lines,
+            )
         elif path.is_file():
             _consider_file(
                 path,
@@ -197,6 +211,7 @@ def scan(
                 seen,
                 output,
                 honor_exclude=True,
+                only_lines=only_lines,
             )
         else:
             output.warnings.append(f"skipped (not a regular file): {_display(path, shown_from)}")
@@ -247,7 +262,15 @@ def _walk_directory(
     display_root: Path,
     seen: set[Path],
     output: ScanOutput,
+    *,
+    use_git: bool,
+    only_lines: dict[Path, set[int] | None] | None,
 ) -> None:
+    if use_git and _walk_git(
+        directory, prepared, project_root, display_root, seen, output, only_lines
+    ):
+        return
+
     def onerror(error: OSError) -> None:
         output.warnings.append(
             f"skipped (unreadable): {error.filename or directory}: {error.strerror}"
@@ -273,7 +296,46 @@ def _walk_directory(
                 seen,
                 output,
                 honor_exclude=True,
+                only_lines=only_lines,
             )
+
+
+def _walk_git(
+    directory: Path,
+    prepared: _Prepared,
+    project_root: Path,
+    display_root: Path,
+    seen: set[Path],
+    output: ScanOutput,
+    only_lines: dict[Path, set[int] | None] | None,
+) -> bool:
+    """Scan git-listed files under ``directory``. Return false to fall back."""
+    root = git_root(directory)
+    if root is None:
+        return False
+    listed = git_list_files(root)
+    if listed is None:
+        return False
+    prefix = directory.resolve()
+    for candidate in listed:
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(prefix)
+        except (OSError, ValueError):
+            continue
+        if only_lines is not None and resolved not in only_lines:
+            continue
+        _consider_file(
+            candidate,
+            prepared,
+            project_root,
+            display_root,
+            seen,
+            output,
+            honor_exclude=True,
+            only_lines=only_lines,
+        )
+    return True
 
 
 def _consider_file(
@@ -285,6 +347,7 @@ def _consider_file(
     output: ScanOutput,
     *,
     honor_exclude: bool,
+    only_lines: dict[Path, set[int] | None] | None = None,
 ) -> None:
     try:
         resolved = path.resolve()
@@ -308,11 +371,14 @@ def _consider_file(
     if path.is_symlink() and _symlink_leaves_project(path, project_root):
         output.warnings.append(f"skipped (symlink leaves the project): {shown}")
         return
+    if only_lines is not None and resolved not in only_lines:
+        return
+    line_filter = None if only_lines is None else only_lines[resolved]
     text = _read_text(path, prepared, display_root, output)
     if text is None:
         return
     output.files_scanned += 1
-    output.findings.extend(_scan_text(text, shown, prepared))
+    output.findings.extend(_scan_text(text, shown, prepared, only_lines=line_filter))
 
 
 def _read_text(
@@ -378,7 +444,13 @@ def _split_lines(text: str) -> list[str]:
     return lines
 
 
-def _scan_text(text: str, path: str, prepared: _Prepared) -> list[Finding]:
+def _scan_text(
+    text: str,
+    path: str,
+    prepared: _Prepared,
+    *,
+    only_lines: set[int] | None = None,
+) -> list[Finding]:
     lines = _split_lines(text)
     header = lines[: prepared.config.file_ignore_scan_lines]
     marker = prepared.config.file_ignore
@@ -387,6 +459,8 @@ def _scan_text(text: str, path: str, prepared: _Prepared) -> list[Finding]:
     findings: list[Finding] = []
     inline = prepared.config.inline_ignore
     for line_number, line in enumerate(lines, start=1):
+        if only_lines is not None and line_number not in only_lines:
+            continue
         if _has_inline_ignore(line, inline, prepared.config.file_ignore):
             continue
         if any(pattern.search(line) for pattern in prepared.allow_line):
