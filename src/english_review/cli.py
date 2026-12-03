@@ -1,0 +1,248 @@
+"""Command-line interface for english-review."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from english_review import __version__
+from english_review.config import UsageError, load_config
+from english_review.ranges import MODES, format_ranges
+from english_review.scan import Finding, ScanOutput, expand_inputs, scan
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="english-review",
+        description=(
+            "Scan files for Chinese text so a project can enforce English-only content. "
+            "Exits 0 when nothing is flagged, 1 when Chinese text is found, and 2 on usage errors."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "examples:\n"
+            "  english-review\n"
+            "  english-review src tests README.md\n"
+            "  english-review --mode cjk --format json src\n"
+            "  english-review --exclude 'generated/**' .\n"
+            "\n"
+            "Ignore a single line by writing the comment 'english-review: ignore' on it.\n"
+            "Ignore a whole file by writing 'english-review: ignore-file' in its first lines.\n"
+            "Configure defaults in pyproject.toml under [tool.english-review]."
+        ),
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="files, directories, or globs to scan (default: the current directory)",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="output format (default: text)",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=MODES,
+        default=None,
+        help="chinese (default), cjk (also kana and hangul), or non-ascii",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="pyproject.toml to read (default: discover upward from the working directory)",
+    )
+    parser.add_argument(
+        "--no-config",
+        action="store_true",
+        help="do not read pyproject.toml",
+    )
+    parser.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="additional include glob, relative to the project root (repeatable)",
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="additional exclude glob, relative to the project root (repeatable)",
+    )
+    parser.add_argument(
+        "--max-bytes",
+        type=int,
+        default=None,
+        help="skip files larger than this many bytes (default: 5242880)",
+    )
+    parser.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="print nothing; only the exit status is meaningful",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="print a one-line summary on stderr",
+    )
+    parser.add_argument(
+        "--list-ranges",
+        action="store_true",
+        help="print the Unicode ranges for each mode and exit",
+    )
+    parser.add_argument(
+        "--version",
+        action="store_true",
+        help="print the version and exit",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the checker. Returns 0, 1, or 2."""
+    _configure_stdio()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.version:
+        _write_stdout(f"english-review {__version__}\n")
+        return 0
+    if args.list_ranges:
+        _write_stdout(format_ranges())
+        return 0
+    if args.max_bytes is not None and args.max_bytes < 1:
+        _write_stderr("english-review: --max-bytes must be >= 1\n")
+        return 2
+    try:
+        loaded = load_config(
+            Path.cwd(),
+            explicit=args.config,
+            use_config=not args.no_config,
+        )
+        config = loaded.config.merged(
+            mode=args.mode,
+            include=tuple(args.include),
+            exclude=tuple(args.exclude),
+            max_bytes=args.max_bytes,
+        )
+        for pattern in (*args.include, *args.exclude):
+            if pattern.strip() == "":
+                raise UsageError("include and exclude patterns must be non-empty")
+        paths = expand_inputs(list(args.paths))
+        result = scan(
+            paths,
+            config,
+            project_root=loaded.project_root,
+            display_root=Path.cwd(),
+        )
+    except UsageError as exc:
+        _write_stderr(f"english-review: {exc}\n")
+        return 2
+    return _emit(
+        result,
+        mode=config.mode,
+        fmt=args.format,
+        quiet=args.quiet,
+        verbose=args.verbose,
+    )
+
+
+def _emit(result: ScanOutput, *, mode: str, fmt: str, quiet: bool, verbose: bool) -> int:
+    status = 1 if result.findings else 0
+    if quiet:
+        return status
+    for warning in result.warnings:
+        _write_stderr(f"english-review: {warning}\n")
+    if fmt == "json":
+        _write_stdout(format_json(result, mode))
+    else:
+        text = format_text(result.findings)
+        if text:
+            _write_stdout(text)
+    if verbose:
+        noun = "finding" if len(result.findings) == 1 else "findings"
+        _write_stderr(
+            f"english-review: {len(result.findings)} {noun} in {result.files_scanned} file(s)\n"
+        )
+    return status
+
+
+def format_text(findings: list[Finding]) -> str:
+    """Render findings as ``path:line:col: <text>  (<snippet>)`` lines."""
+    lines: list[str] = []
+    for finding in findings:
+        shown = visible(finding.text)
+        snippet = visible(finding.snippet)
+        if snippet == shown:
+            lines.append(f"{finding.path}:{finding.line}:{finding.column}: {shown}")
+        else:
+            lines.append(f"{finding.path}:{finding.line}:{finding.column}: {shown}  ({snippet})")
+    if not lines:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def format_json(result: ScanOutput, mode: str) -> str:
+    """Serialize ``result`` as JSON, including the detection ``mode``."""
+    payload = {
+        "mode": mode,
+        "count": len(result.findings),
+        "findings": [
+            {
+                "path": finding.path,
+                "line": finding.line,
+                "column": finding.column,
+                "text": finding.text,
+                "snippet": finding.snippet,
+            }
+            for finding in result.findings
+        ],
+        "warnings": list(result.warnings),
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+def visible(text: str) -> str:
+    """Make a match readable. Non-ASCII whitespace and controls are escaped."""
+    parts: list[str] = []
+    for char in text:
+        if char == "\t":
+            parts.append("\\t")
+        elif char == "\r":
+            parts.append("\\r")
+        elif char.isspace() and not char.isascii():
+            parts.append(f"\\u{ord(char):04x}")
+        elif char.isprintable():
+            parts.append(char)
+        else:
+            parts.append(f"\\u{ord(char):04x}")
+    return "".join(parts)
+
+
+def _configure_stdio() -> None:
+    """Ask the console for UTF-8 so reports survive non-UTF-8 locales."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
+
+
+def _write_stdout(text: str) -> None:
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
+def _write_stderr(text: str) -> None:
+    sys.stderr.write(text)
+    sys.stderr.flush()

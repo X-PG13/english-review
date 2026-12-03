@@ -1,0 +1,7 @@
+- id: english-review
+  name: english-review
+  description: Flag Chinese text so a repository can stay English-only.
+  entry: english-review
+  language: python
+  types: [text]
+  minimum_pre_commit_version: "2.9.2"

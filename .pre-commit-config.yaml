@@ -1,0 +1,13 @@
+# This repository's own hook. CI installs the package, then runs pre-commit
+# so the hook executes against the tree. Consumers should use the snippet in
+# the README, which points at .pre-commit-hooks.yaml.
+repos:
+  - repo: local
+    hooks:
+      - id: english-review
+        name: english-review
+        description: Flag Chinese text so a repository can stay English-only.
+        entry: english-review
+        language: system
+        types: [text]
+        pass_filenames: true
