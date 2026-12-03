@@ -2,10 +2,10 @@
 
 Versions follow the version in `english_review.__version__`, which is the only
 copy of the package version. The maintainer creates a matching git tag
-(`v0.1.0` for this release) after the commit is on `main`. pre-commit pins
+(`v0.2.0` for this release) after the commit is on `main`. pre-commit pins
 that tag.
 
-## Unreleased
+## 0.2.0 - 2026-12-03
 
 - CI covers Python 3.9 through 3.14, plus macOS and Windows, and keeps coverage of `english_review` at or above 85 percent.
 - `--suggest` and `--fix` rewrite fullwidth and Chinese punctuation to ASCII. `--format sarif` emits SARIF 2.1.0.

@@ -16,4 +16,6 @@ def test_version_is_single_sourced() -> None:
     assert f"## {__version__}" in changelog
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert f"rev: v{__version__}" in readme
-    assert __version__ == "0.1.0"
+    assert __version__ == "0.2.0"
+    assert "## 0.2.0 - 2026-12-03" in changelog
+    assert "english-review@v0.2.0" in readme

@@ -218,7 +218,7 @@ When `include` is non-empty, a file must match at least one include pattern and 
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: X-PG13/english-review@v0.1.0
+- uses: X-PG13/english-review@v0.2.0
   with:
     args: --format sarif .
 ```
@@ -232,13 +232,13 @@ This repo ships `.pre-commit-hooks.yaml`. In a consumer project:
 ```yaml
 repos:
   - repo: https://github.com/X-PG13/english-review
-    rev: v0.1.0
+    rev: v0.2.0
     hooks:
       - id: english-review
         # args: [--mode, cjk]
 ```
 
-`rev` is the git tag `v0.1.0`, the same number as `english_review.__version__` in [CHANGELOG.md](CHANGELOG.md). The maintainer creates that tag on the release commit. Until the tag exists, you can run the installed console script locally:
+`rev` is the git tag `v0.2.0`, the same number as `english_review.__version__` in [CHANGELOG.md](CHANGELOG.md). The maintainer creates that tag on the release commit. Until the tag exists, you can run the installed console script locally:
 
 ```yaml
 repos:
