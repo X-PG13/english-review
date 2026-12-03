@@ -45,6 +45,7 @@ Homepage = "https://github.com/X-PG13/english-review"
 Repository = "https://github.com/X-PG13/english-review"
 Issues = "https://github.com/X-PG13/english-review/issues"
 
+# The package version lives only in english_review.__version__.
 [tool.setuptools.dynamic]
 version = { attr = "english_review.__version__" }
 
