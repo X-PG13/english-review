@@ -1,0 +1,457 @@
+"""Walk files and report runs of flagged characters."""
+
+from __future__ import annotations
+
+import functools
+import glob
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from english_review.config import Config, UsageError, compile_line_patterns
+from english_review.globmatch import GlobMatcher
+from english_review.ranges import is_flagged
+
+# Directory names that are never descended into. A file passed explicitly on
+# the command line is still scanned, even if it lives under one of these.
+SKIP_DIR_NAMES = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".tox",
+        ".nox",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".pytype",
+        ".cache",
+        "__pycache__",
+        "node_modules",
+        "bower_components",
+        "venv",
+        ".venv",
+        "env",
+        "build",
+        "dist",
+        ".eggs",
+        "htmlcov",
+        ".next",
+        ".nuxt",
+        ".output",
+        "target",
+        "vendor",
+        "site-packages",
+        ".idea",
+        ".gradle",
+        ".terraform",
+        ".serverless",
+    }
+)
+
+# Extensions treated as binary without reading the payload. SVG and other
+# text-based formats are intentionally absent so their contents are checked.
+BINARY_EXTENSIONS = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".ico",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".pdf",
+        ".zip",
+        ".gz",
+        ".tgz",
+        ".bz2",
+        ".xz",
+        ".7z",
+        ".rar",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".otf",
+        ".eot",
+        ".mp3",
+        ".mp4",
+        ".mov",
+        ".avi",
+        ".webm",
+        ".wasm",
+        ".pyc",
+        ".pyo",
+        ".so",
+        ".dll",
+        ".dylib",
+        ".exe",
+        ".bin",
+        ".class",
+        ".jar",
+        ".war",
+        ".whl",
+        ".egg",
+        ".o",
+        ".a",
+        ".lib",
+        ".obj",
+        ".db",
+        ".sqlite",
+        ".sqlite3",
+        ".parquet",
+        ".feather",
+        ".pickle",
+        ".pkl",
+        ".docx",
+        ".xlsx",
+        ".pptx",
+        ".odt",
+        ".ods",
+        ".odp",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One contiguous run of flagged characters."""
+
+    path: str
+    line: int
+    column: int
+    text: str
+    snippet: str
+
+
+@dataclass
+class ScanOutput:
+    """Findings plus non-fatal warnings (unreadable or oversized files)."""
+
+    findings: list[Finding]
+    warnings: list[str]
+    files_scanned: int = 0
+
+
+def expand_inputs(raw_paths: list[str]) -> list[Path]:
+    """Expand globs and reject paths that do not exist.
+
+    An empty list means the current directory. A pattern is treated as a glob
+    when it contains ``*``, ``?``, or ``[``.
+    """
+    if not raw_paths:
+        raw_paths = ["."]
+    expanded: list[Path] = []
+    for raw in raw_paths:
+        if any(char in raw for char in "*?["):
+            matches = sorted(glob.glob(raw, recursive=True))
+            if not matches:
+                raise UsageError(f"no matches for glob: {raw}")
+            expanded.extend(Path(match) for match in matches)
+        else:
+            path = Path(raw)
+            if not path.exists():
+                raise UsageError(f"path not found: {raw}")
+            expanded.append(path)
+    return expanded
+
+
+def scan(
+    paths: list[Path],
+    config: Config,
+    *,
+    project_root: Path,
+    display_root: Path | None = None,
+) -> ScanOutput:
+    """Scan ``paths`` (files or directories) under ``config``.
+
+    Include and exclude patterns match paths relative to ``project_root``.
+    Finding paths are displayed relative to ``display_root`` (the working
+    directory by default).
+    """
+    shown_from = display_root or project_root
+    prepared = _Prepared.from_config(config)
+    output = ScanOutput(findings=[], warnings=[])
+    seen: set[Path] = set()
+    for path in paths:
+        if path.is_dir():
+            _walk_directory(path, prepared, project_root, shown_from, seen, output)
+        elif path.is_file():
+            _consider_file(
+                path,
+                prepared,
+                project_root,
+                shown_from,
+                seen,
+                output,
+                honor_exclude=True,
+            )
+        else:
+            output.warnings.append(f"skipped (not a regular file): {_display(path, shown_from)}")
+    output.findings.sort(key=lambda finding: (finding.path, finding.line, finding.column))
+    return output
+
+
+def findings_in_text(text: str, config: Config, *, path: str = "<memory>") -> list[Finding]:
+    """Return findings for an in-memory string. Ignores and allowlists apply."""
+    prepared = _Prepared.from_config(config)
+    return _scan_text(text, path, prepared)
+
+
+class _Prepared:
+    def __init__(
+        self,
+        config: Config,
+        include: GlobMatcher,
+        exclude: GlobMatcher,
+        allow_line: tuple[re.Pattern[str], ...],
+    ) -> None:
+        self.config = config
+        self.include = include
+        self.exclude = exclude
+        self.allow_line = allow_line
+        allowed = set(config.allow_codepoints)
+
+        def predicate(codepoint: int) -> bool:
+            return codepoint not in allowed and is_flagged(codepoint, config.mode)
+
+        self.predicate = predicate
+
+    @classmethod
+    def from_config(cls, config: Config) -> _Prepared:
+        allow_line = compile_line_patterns(config.allow_line_patterns)
+        return cls(
+            config,
+            GlobMatcher(config.include),
+            GlobMatcher(config.exclude),
+            allow_line,
+        )
+
+
+def _walk_directory(
+    directory: Path,
+    prepared: _Prepared,
+    project_root: Path,
+    display_root: Path,
+    seen: set[Path],
+    output: ScanOutput,
+) -> None:
+    def onerror(error: OSError) -> None:
+        output.warnings.append(
+            f"skipped (unreadable): {error.filename or directory}: {error.strerror}"
+        )
+
+    for dirpath, dirnames, filenames in os.walk(directory, followlinks=False, onerror=onerror):
+        kept: list[str] = []
+        for name in sorted(dirnames):
+            if _skip_dirname(name):
+                continue
+            child = Path(dirpath) / name
+            relative = _relative(child, project_root)
+            if prepared.exclude.matches(relative) or _ancestor_excluded(relative, prepared):
+                continue
+            kept.append(name)
+        dirnames[:] = kept
+        for name in sorted(filenames):
+            _consider_file(
+                Path(dirpath) / name,
+                prepared,
+                project_root,
+                display_root,
+                seen,
+                output,
+                honor_exclude=True,
+            )
+
+
+def _consider_file(
+    path: Path,
+    prepared: _Prepared,
+    project_root: Path,
+    display_root: Path,
+    seen: set[Path],
+    output: ScanOutput,
+    *,
+    honor_exclude: bool,
+) -> None:
+    try:
+        resolved = path.resolve()
+    except OSError as exc:
+        output.warnings.append(f"skipped (unreadable): {_display(path, display_root)}: {exc}")
+        return
+    if resolved in seen:
+        return
+    seen.add(resolved)
+    if not path.is_file():
+        return
+    relative = _relative(path, project_root)
+    if honor_exclude and (
+        prepared.exclude.matches(relative) or _ancestor_excluded(relative, prepared)
+    ):
+        return
+    if prepared.include.patterns and not prepared.include.matches(relative):
+        return
+    text = _read_text(path, prepared, display_root, output)
+    if text is None:
+        return
+    shown = _display(path, display_root)
+    output.files_scanned += 1
+    output.findings.extend(_scan_text(text, shown, prepared))
+
+
+def _read_text(
+    path: Path,
+    prepared: _Prepared,
+    display_root: Path,
+    output: ScanOutput,
+) -> str | None:
+    shown = _display(path, display_root)
+    if path.suffix.lower() in BINARY_EXTENSIONS:
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        output.warnings.append(f"skipped (unreadable): {shown}: {exc}")
+        return None
+    if size > prepared.config.max_bytes:
+        output.warnings.append(f"skipped (larger than {prepared.config.max_bytes} bytes): {shown}")
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        output.warnings.append(f"skipped (unreadable): {shown}: {exc}")
+        return None
+    if data.startswith(b"\xef\xbb\xbf"):
+        encoding = "utf-8-sig"
+    elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encoding = "utf-16"
+    elif b"\x00" in data:
+        return None
+    else:
+        encoding = "utf-8"
+    try:
+        return data.decode(encoding)
+    except UnicodeError:
+        output.warnings.append(f"skipped (not valid {encoding}): {shown}")
+        return None
+
+
+def _scan_text(text: str, path: str, prepared: _Prepared) -> list[Finding]:
+    lines = text.splitlines()
+    header = lines[: prepared.config.file_ignore_scan_lines]
+    marker = prepared.config.file_ignore
+    if marker and any(_line_is_file_ignore(line, marker) for line in header):
+        return []
+    findings: list[Finding] = []
+    inline = prepared.config.inline_ignore
+    for line_number, line in enumerate(lines, start=1):
+        if _has_inline_ignore(line, inline, prepared.config.file_ignore):
+            continue
+        if any(pattern.search(line) for pattern in prepared.allow_line):
+            continue
+        findings.extend(_runs_in_line(line, line_number, path, prepared.predicate))
+    return findings
+
+
+@functools.lru_cache(maxsize=16)
+def _file_ignore_pattern(marker: str) -> re.Pattern[str]:
+    """Match a line that is only the file-ignore marker, plus comment syntax.
+
+    ``# english-review: ignore-file`` matches. A sentence that merely mentions
+    the marker, or a string assignment, does not.
+    """
+    prefix = r"(?:#|//|;|%|--|/\*|<!--)?"
+    suffix = r"(?:-->|\*/)?"
+    return re.compile(rf"^\s*{prefix}\s*{re.escape(marker)}\s*{suffix}\s*$")
+
+
+def _line_is_file_ignore(line: str, marker: str) -> bool:
+    if not marker:
+        return False
+    return _file_ignore_pattern(marker).fullmatch(line) is not None
+
+
+def _has_inline_ignore(line: str, inline: str, file_ignore: str) -> bool:
+    """Return whether ``line`` carries the inline ignore marker.
+
+    The default file marker begins with the inline marker (``ignore`` versus
+    ``ignore-file``). A file-level marker on its own does not count as an
+    inline ignore; the line is skipped only when the inline marker still
+    appears after the file marker is removed.
+    """
+    if not inline or inline not in line:
+        return False
+    if file_ignore and inline != file_ignore and file_ignore.startswith(inline):
+        return inline in line.replace(file_ignore, "")
+    return True
+
+
+def _runs_in_line(
+    line: str,
+    line_number: int,
+    path: str,
+    predicate,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    index = 0
+    length = len(line)
+    while index < length:
+        if predicate(ord(line[index])):
+            end = index + 1
+            while end < length and predicate(ord(line[end])):
+                end += 1
+            matched = line[index:end]
+            findings.append(
+                Finding(
+                    path=path,
+                    line=line_number,
+                    column=index + 1,
+                    text=matched,
+                    snippet=_snippet(line, index, end),
+                )
+            )
+            index = end
+        else:
+            index += 1
+    return findings
+
+
+def _snippet(line: str, start: int, end: int, width: int = 80) -> str:
+    if len(line) <= width:
+        return line
+    pad = max(0, (width - (end - start)) // 2)
+    left = max(0, start - pad)
+    right = min(len(line), left + width)
+    left = max(0, right - width)
+    prefix = "..." if left > 0 else ""
+    suffix = "..." if right < len(line) else ""
+    return prefix + line[left:right] + suffix
+
+
+def _skip_dirname(name: str) -> bool:
+    return name in SKIP_DIR_NAMES or name.endswith(".egg-info")
+
+
+def _ancestor_excluded(relative: str, prepared: _Prepared) -> bool:
+    parts = [part for part in relative.split("/") if part]
+    for index in range(1, len(parts)):
+        ancestor = "/".join(parts[:index])
+        if prepared.exclude.matches(ancestor):
+            return True
+    return False
+
+
+def _relative(path: Path, root: Path) -> str:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return path.as_posix().lstrip("/")
+
+
+def _display(path: Path, root: Path) -> str:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return path.as_posix()
