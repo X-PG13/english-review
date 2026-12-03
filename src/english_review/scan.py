@@ -6,10 +6,11 @@ import functools
 import glob
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from english_review.config import Config, UsageError, compile_line_patterns
+from english_review.decode import decode_bytes
 from english_review.globmatch import GlobMatcher
 from english_review.ranges import is_flagged
 
@@ -133,6 +134,7 @@ class ScanOutput:
     findings: list[Finding]
     warnings: list[str]
     files_scanned: int = 0
+    blocked: list[str] = field(default_factory=list)
 
 
 # ASCII newlines only. str.splitlines() also breaks on U+0085, U+2028, and
@@ -301,10 +303,14 @@ def _consider_file(
         return
     if prepared.include.patterns and not prepared.include.matches(relative):
         return
+    shown = _display(path, display_root)
+    output.findings.extend(_runs_in_line(shown, 0, shown, prepared.predicate))
+    if path.is_symlink() and _symlink_leaves_project(path, project_root):
+        output.warnings.append(f"skipped (symlink leaves the project): {shown}")
+        return
     text = _read_text(path, prepared, display_root, output)
     if text is None:
         return
-    shown = _display(path, display_root)
     output.files_scanned += 1
     output.findings.extend(_scan_text(text, shown, prepared))
 
@@ -321,29 +327,45 @@ def _read_text(
     try:
         size = path.stat().st_size
     except OSError as exc:
-        output.warnings.append(f"skipped (unreadable): {shown}: {exc}")
+        _note_blocked(output, prepared, f"skipped (unreadable): {shown}: {exc}")
         return None
     if size > prepared.config.max_bytes:
-        output.warnings.append(f"skipped (larger than {prepared.config.max_bytes} bytes): {shown}")
+        _note_blocked(
+            output,
+            prepared,
+            f"skipped (larger than {prepared.config.max_bytes} bytes): {shown}",
+        )
         return None
     try:
         data = path.read_bytes()
     except OSError as exc:
-        output.warnings.append(f"skipped (unreadable): {shown}: {exc}")
+        _note_blocked(output, prepared, f"skipped (unreadable): {shown}: {exc}")
         return None
-    if data.startswith(b"\xef\xbb\xbf"):
-        encoding = "utf-8-sig"
-    elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        encoding = "utf-16"
-    elif b"\x00" in data:
+    text, reason = decode_bytes(data)
+    if reason is not None:
+        _note_blocked(output, prepared, f"skipped ({reason}): {shown}")
         return None
-    else:
-        encoding = "utf-8"
+    return text
+
+
+def _note_blocked(output: ScanOutput, prepared: _Prepared, message: str) -> None:
+    """Record a text file that was not scanned.
+
+    The message is always a warning. Unless ``allow_skipped`` is set, it also
+    fails the run.
+    """
+    output.warnings.append(message)
+    if not prepared.config.allow_skipped:
+        output.blocked.append(message)
+
+
+def _symlink_leaves_project(path: Path, root: Path) -> bool:
     try:
-        return data.decode(encoding)
-    except UnicodeError:
-        output.warnings.append(f"skipped (not valid {encoding}): {shown}")
-        return None
+        target = path.resolve()
+        target.relative_to(root.resolve())
+    except (OSError, ValueError):
+        return True
+    return False
 
 
 def _split_lines(text: str) -> list[str]:

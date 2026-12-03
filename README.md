@@ -64,11 +64,11 @@ JSON output (`--format json`) looks like this. The `\u` escapes below are how th
 
 | Code | Meaning |
 | --- | --- |
-| 0 | No flagged text. |
-| 1 | One or more hits. |
+| 0 | No flagged text, and every text file was scanned. |
+| 1 | One or more hits, or a text file that was skipped because it is too large or could not be decoded. |
 | 2 | Bad arguments, an unreadable config, or a path that does not exist. |
 
-`--quiet` prints nothing and only uses the exit code. `--verbose` adds a one-line summary on stderr. Warnings (oversized files, undecodable bytes) go to stderr.
+`--quiet` prints nothing and only uses the exit code. `--verbose` adds a one-line summary on stderr. `--allow-skipped` turns a skipped text file into a warning and keeps exit code 0 when there are no hits. The same switch is `allow_skipped = true` under `[tool.english-review]`.
 
 ### Other flags
 
@@ -116,9 +116,13 @@ Every code point at or above U+0080. Use this when English curly quotes, accente
 
 These directory names are not descended into: `.git`, `.hg`, `.svn`, `node_modules`, `bower_components`, `venv`, `.venv`, `env`, `build`, `dist`, `__pycache__`, `site-packages`, `vendor`, `target`, tool caches (`.tox`, `.nox`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, and similar), and any directory whose name ends with `.egg-info`. A file you pass explicitly is still scanned. The full set is `SKIP_DIR_NAMES` in `english_review.scan`.
 
-Binary files are skipped. A file is binary when its extension is a known binary type (images, archives, fonts, bytecode, Office documents, and similar) or when its bytes contain a NUL and it is not UTF-16 with a BOM. SVG and other text formats are scanned. UTF-8 (with or without a BOM) and UTF-16 with a BOM are decoded. Anything else produces a stderr warning and is skipped, which keeps a non-UTF-8 file from failing silently.
+Binary files are skipped quietly. A file is binary when its extension is a known binary type (images, archives, fonts, bytecode, Office documents, and similar) or when it contains NUL bytes and is not UTF-16. SVG and other text formats are scanned.
 
-Directory symlinks are not followed during a walk. Passing the symlink itself on the command line scans that directory.
+Text is decoded as UTF-8 (with or without a BOM), UTF-16 with a BOM, UTF-16 without a BOM when one endianness is mostly printable text, and GB18030 (which covers GBK) when the bytes are not UTF-8 but decode as printable Chinese. Anything else that looks like text fails the run. A file larger than `max_bytes` also fails the run. `--allow-skipped` restores warn-only behavior for those two cases.
+
+Chinese in a file's displayed path is reported as line 0. The column is the code point in that path.
+
+Directory symlinks are not followed during a walk. A file symlink whose target is outside the project root is not read. Passing a symlink directory itself on the command line scans that directory.
 
 Files larger than `max_bytes` are skipped with a warning.
 
