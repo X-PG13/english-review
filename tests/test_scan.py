@@ -256,6 +256,14 @@ def test_directory_symlinks_are_not_followed_unless_named(tmp_path: Path) -> Non
     assert len(named.findings) == 1
 
 
+def test_utf16_be_without_bom_is_not_byte_swapped(tmp_path: Path) -> None:
+    path = tmp_path / "be.txt"
+    path.write_bytes("hello".encode("utf-16-be"))
+    result = _scan(path)
+    assert result.findings == []
+    assert result.files_scanned == 1
+
+
 def test_gb18030_and_utf16_without_bom(tmp_path: Path) -> None:
     legacy = tmp_path / "legacy.txt"
     legacy.write_bytes(("hello " + chars(HAN)).encode("gb18030"))

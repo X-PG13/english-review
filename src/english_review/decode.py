@@ -53,8 +53,7 @@ def _decode_utf16_without_bom(data: bytes) -> str | None:
         return None
     if data.count(b"\x00\x00") > max(1, len(data) // 8):
         return None
-    best_score = 0.0
-    best: str | None = None
+    scored: list[tuple[float, str, str]] = []
     for encoding in ("utf-16-le", "utf-16-be"):
         try:
             text = data.decode(encoding)
@@ -62,13 +61,25 @@ def _decode_utf16_without_bom(data: bytes) -> str | None:
             continue
         if not text or "\x00" in text:
             continue
-        score = _printable_ratio(text)
-        if score > best_score:
-            best_score = score
-            best = text
-    if best is None or best_score < 0.85:
+        scored.append((_printable_ratio(text), encoding, text))
+    if not scored:
         return None
-    return best
+    scored.sort(key=lambda item: item[0], reverse=True)
+    best_score = scored[0][0]
+    if best_score < 0.85:
+        return None
+    second = scored[1][0] if len(scored) > 1 else -1.0
+    if second >= best_score - 1e-9:
+        # Both endiannesses look printable. NUL placement picks the order;
+        # a tie with no NUL signal is rejected instead of guessing LE.
+        preferred = _nul_endian(data)
+        if preferred is None:
+            return None
+        for score, encoding, text in scored:
+            if encoding == preferred and score >= 0.85:
+                return text
+        return None
+    return scored[0][2]
 
 
 def _decode_legacy_chinese(data: bytes) -> str | None:
@@ -90,6 +101,24 @@ def _decode_legacy_chinese(data: bytes) -> str | None:
     if not any(is_flagged(ord(char), "chinese") for char in text):
         return None
     return text
+
+
+def _nul_endian(data: bytes) -> str | None:
+    """Return the UTF-16 endianness implied by which byte of each pair is NUL.
+
+    ASCII and most BMP text stores U+0000 in the high byte, so little-endian
+    text has NULs in odd positions and big-endian text has them in even ones.
+    """
+    pairs = len(data) // 2
+    if pairs == 0:
+        return None
+    even_nuls = data[0::2].count(0)
+    odd_nuls = data[1::2].count(0)
+    if odd_nuls > even_nuls * 2 and odd_nuls >= pairs * 0.2:
+        return "utf-16-le"
+    if even_nuls > odd_nuls * 2 and even_nuls >= pairs * 0.2:
+        return "utf-16-be"
+    return None
 
 
 def _printable_ratio(text: str) -> float:
