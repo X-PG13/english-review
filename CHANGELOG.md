@@ -7,6 +7,8 @@ that tag.
 
 ## Unreleased
 
+- Inside a git repository, directories are listed with `git ls-files`. `--no-git` walks the tree.
+- `--diff` reports only changed lines. `--baseline` hides recorded findings, and `--update-baseline` rewrites that file.
 - Text files that are too large or cannot be decoded fail the run. `--allow-skipped` warns instead.
 - Decode BOM-less UTF-16 when NUL placement picks an endianness, and GB18030/GBK when the bytes are printable Chinese and not valid UTF-8.
 - Do not read a file symlink whose target is outside the project.

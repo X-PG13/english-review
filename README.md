@@ -33,6 +33,8 @@ english-review --exclude 'generated/**' .
 
 Paths may be files, directories, or globs (`*`, `?`, `[]`, and `**`). Directories are recursive. With no paths, the current directory is scanned. An argument that already exists is scanned as that path, even when the name contains `*`, `?`, or `[` (such as `pages/[id]/note.txt`). Globs expand only when the literal path is absent.
 
+Inside a git repository, a directory is expanded with `git ls-files` (tracked files and untracked files that are not ignored) instead of a full walk. `--no-git` walks the tree. If git is missing or the directory is not a repository, the walk is the fallback.
+
 A hit is printed as `path:line:col: <text>` plus the surrounding line when it is longer than the match:
 
 ```text
@@ -125,6 +127,22 @@ Chinese in a file's displayed path is reported as line 0. The column is the code
 Directory symlinks are not followed during a walk. A file symlink whose target is outside the project root is not read. Passing a symlink directory itself on the command line scans that directory.
 
 Files larger than `max_bytes` are skipped with a warning.
+
+## Changed lines and baselines
+
+`--diff` reports only lines that differ from a git revision. The default revision is `HEAD`, so a local edit is checked and unchanged lines are not. Untracked files are scanned in full. The command has to be run inside a repository.
+
+```bash
+english-review --diff
+english-review --diff origin/main
+```
+
+`--baseline path.json` hides findings that are already listed there. New findings still fail the run. Entries that are no longer present are warnings, not failures. `--update-baseline path.json` rewrites that file from the current findings and exits 0. The JSON uses `\\u` escapes, so the baseline file itself stays ASCII.
+
+```bash
+english-review --update-baseline .english-review-baseline.json
+english-review --baseline .english-review-baseline.json
+```
 
 ## Ignores and allowlists
 
