@@ -191,13 +191,13 @@ This repo ships `.pre-commit-hooks.yaml`. In a consumer project:
 ```yaml
 repos:
   - repo: https://github.com/X-PG13/english-review
-    rev: v0.1.0  # pin a tag or commit
+    rev: v0.1.0
     hooks:
       - id: english-review
         # args: [--mode, cjk]
 ```
 
-`rev` has to be a tag or commit that exists. Until you pin one, you can run the installed console script locally:
+`rev` is the git tag `v0.1.0`, the same number as `english_review.__version__` in [CHANGELOG.md](CHANGELOG.md). The maintainer creates that tag on the release commit. Until the tag exists, you can run the installed console script locally:
 
 ```yaml
 repos:
