@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         quiet=args.quiet,
         verbose=args.verbose,
     )
-    if args.update_baseline is not None:
+    if args.update_baseline is not None and not result.blocked:
         return 0
     return status
 
