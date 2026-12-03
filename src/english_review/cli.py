@@ -10,6 +10,7 @@ from pathlib import Path
 from english_review import __version__
 from english_review.baseline import fingerprint, load_baseline, stale_entries, write_baseline
 from english_review.config import UsageError, load_config
+from english_review.punct import REPLACEMENTS
 from english_review.ranges import MODES, format_ranges
 from english_review.scan import Finding, ScanOutput, expand_inputs, scan
 from english_review.vcs import changed_lines, git_root
@@ -43,7 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=("text", "json"),
+        choices=("text", "json", "sarif"),
         default="text",
         help="output format (default: text)",
     )
@@ -108,6 +109,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the Unicode ranges for each mode and exit",
     )
     parser.add_argument(
+        "--suggest",
+        action="store_true",
+        help="print ASCII replacements for fullwidth and Chinese punctuation",
+    )
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="rewrite those punctuation marks to ASCII and report what remains",
+    )
+    parser.add_argument(
         "--version",
         action="store_true",
         help="print the version and exit",
@@ -154,6 +165,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_bytes is not None and args.max_bytes < 1:
         _write_stderr("english-review: --max-bytes must be >= 1\n")
         return 2
+    if args.fix and args.suggest:
+        _write_stderr("english-review: pass only one of --fix and --suggest\n")
+        return 2
     try:
         loaded = load_config(
             Path.cwd(),
@@ -187,6 +201,16 @@ def main(argv: list[str] | None = None) -> int:
             use_git=not args.no_git,
             only_lines=only_lines,
         )
+        if args.fix:
+            _apply_fixes(result)
+            result = scan(
+                paths,
+                config,
+                project_root=loaded.project_root,
+                display_root=Path.cwd(),
+                use_git=not args.no_git,
+                only_lines=only_lines,
+            )
         if args.update_baseline is not None:
             write_baseline(args.update_baseline, result.findings)
         elif args.baseline is not None:
@@ -203,13 +227,16 @@ def main(argv: list[str] | None = None) -> int:
         fmt=args.format,
         quiet=args.quiet,
         verbose=args.verbose,
+        suggest=args.suggest,
     )
     if args.update_baseline is not None and not result.blocked:
         return 0
     return status
 
 
-def _emit(result: ScanOutput, *, mode: str, fmt: str, quiet: bool, verbose: bool) -> int:
+def _emit(
+    result: ScanOutput, *, mode: str, fmt: str, quiet: bool, verbose: bool, suggest: bool = False
+) -> int:
     status = 1 if result.findings or result.blocked else 0
     if quiet:
         return status
@@ -217,8 +244,13 @@ def _emit(result: ScanOutput, *, mode: str, fmt: str, quiet: bool, verbose: bool
         _write_stderr(f"english-review: {warning}\n")
     if fmt == "json":
         _write_stdout(format_json(result, mode))
+    elif fmt == "sarif":
+        _write_stdout(format_sarif(result, mode))
     else:
-        text = format_text(result.findings)
+        if suggest:
+            _write_stdout(_format_suggestions(result.findings))
+        kept = _findings_without_pure_punctuation(result.findings) if suggest else result.findings
+        text = format_text(kept)
         if text:
             _write_stdout(text)
     if verbose:
@@ -262,6 +294,138 @@ def format_json(result: ScanOutput, mode: str) -> str:
         "warnings": list(result.warnings),
     }
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+def format_sarif(result: ScanOutput, mode: str) -> str:
+    """Serialize findings as a SARIF 2.1.0 document."""
+    payload = {
+        "version": "2.1.0",
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "english-review",
+                        "version": __version__,
+                        "informationUri": "https://github.com/X-PG13/english-review",
+                        "rules": [
+                            {
+                                "id": "chinese-text",
+                                "shortDescription": {
+                                    "text": "Chinese or other disallowed text for the selected mode"
+                                },
+                            }
+                        ],
+                    }
+                },
+                "results": [
+                    {
+                        "ruleId": "chinese-text",
+                        "level": "error",
+                        "message": {"text": f"{mode}: {finding.text}"},
+                        "locations": [
+                            {
+                                "physicalLocation": {
+                                    "artifactLocation": {"uri": finding.path},
+                                    "region": {
+                                        "startLine": max(finding.line, 1),
+                                        "startColumn": finding.column,
+                                    },
+                                }
+                            }
+                        ],
+                    }
+                    for finding in result.findings
+                ],
+            }
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+def _format_suggestions(findings: list[Finding]) -> str:
+    lines: list[str] = []
+    for finding in findings:
+        column = finding.column
+        for char in finding.text:
+            replacement = REPLACEMENTS.get(ord(char))
+            if replacement is not None:
+                lines.append(
+                    f"{finding.path}:{finding.line}:{column}: {visible(char)} -> {replacement}"
+                )
+            column += 1
+    if not lines:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def _findings_without_pure_punctuation(findings: list[Finding]) -> list[Finding]:
+    return [
+        finding
+        for finding in findings
+        if not finding.text or any(ord(char) not in REPLACEMENTS for char in finding.text)
+    ]
+
+
+def _apply_fixes(result: ScanOutput) -> None:
+    positions: dict[str, set[tuple[int, int]]] = {}
+    for finding in result.findings:
+        if finding.line <= 0:
+            continue
+        column = finding.column
+        for char in finding.text:
+            if ord(char) in REPLACEMENTS:
+                positions.setdefault(finding.path, set()).add((finding.line, column))
+            column += 1
+    for raw, spots in positions.items():
+        path = Path(raw)
+        try:
+            original, encoding = _read_fix_text(path)
+        except (OSError, UnicodeError) as exc:
+            _write_stderr(f"english-review: cannot fix {raw}: {exc}\n")
+            continue
+        updated, count = _replace_at(original, spots)
+        if count == 0:
+            continue
+        try:
+            _write_fix_text(path, updated, encoding)
+        except OSError as exc:
+            _write_stderr(f"english-review: cannot fix {raw}: {exc}\n")
+            continue
+        _write_stderr(f"english-review: fixed {count} punctuation mark(s) in {raw}\n")
+
+
+def _read_fix_text(path: Path) -> tuple[str, str]:
+    """Read text without translating newlines, keeping a BOM encoding."""
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16"), "utf-16"
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data.decode("utf-8-sig"), "utf-8-sig"
+    return data.decode("utf-8"), "utf-8"
+
+
+def _write_fix_text(path: Path, text: str, encoding: str) -> None:
+    path.write_bytes(text.encode(encoding))
+
+
+def _replace_at(text: str, spots: set[tuple[int, int]]) -> tuple[str, int]:
+    """Replace characters at 1-based line/column positions. Newlines stay put."""
+    lines = text.splitlines(keepends=True)
+    count = 0
+    for line_number, column in spots:
+        if line_number < 1 or line_number > len(lines):
+            continue
+        line = lines[line_number - 1]
+        index = column - 1
+        if index < 0 or index >= len(line):
+            continue
+        replacement = REPLACEMENTS.get(ord(line[index]))
+        if replacement is None:
+            continue
+        lines[line_number - 1] = line[:index] + replacement + line[index + 1 :]
+        count += 1
+    return "".join(lines), count
 
 
 def visible(text: str) -> str:

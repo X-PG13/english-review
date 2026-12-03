@@ -7,6 +7,8 @@ that tag.
 
 ## Unreleased
 
+- `--suggest` and `--fix` rewrite fullwidth and Chinese punctuation to ASCII. `--format sarif` emits SARIF 2.1.0.
+- `[[tool.english-review.overrides]]` selects a detection mode per path. A composite GitHub Action runs the checker.
 - Inside a git repository, directories are listed with `git ls-files`. `--no-git` walks the tree.
 - `--diff` reports only changed lines. `--baseline` hides recorded findings, and `--update-baseline` rewrites that file.
 - Text files that are too large or cannot be decoded fail the run. `--allow-skipped` warns instead.

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from english_review.config import Config, UsageError, compile_line_patterns
 from english_review.decode import decode_bytes
-from english_review.globmatch import GlobMatcher
+from english_review.globmatch import GlobMatcher, match_glob
 from english_review.ranges import is_flagged
 from english_review.vcs import git_list_files, git_root
 
@@ -244,6 +244,20 @@ class _Prepared:
 
         self.predicate = predicate
 
+    def predicate_for(self, relative: str):
+        """Return the predicate for ``relative``, honoring per-path overrides."""
+        mode = self.config.mode
+        for override in self.config.overrides:
+            if any(match_glob(relative, pattern) for pattern in override.include):
+                mode = override.mode
+                break
+        allowed = set(self.config.allow_codepoints)
+
+        def predicate(codepoint: int) -> bool:
+            return codepoint not in allowed and is_flagged(codepoint, mode)
+
+        return predicate
+
     @classmethod
     def from_config(cls, config: Config) -> _Prepared:
         allow_line = compile_line_patterns(config.allow_line_patterns)
@@ -370,7 +384,8 @@ def _consider_file(
     if prepared.include.patterns and not prepared.include.matches(relative):
         return
     shown = _display(path, display_root)
-    output.findings.extend(_runs_in_line(shown, 0, shown, prepared.predicate))
+    predicate = prepared.predicate_for(relative)
+    output.findings.extend(_runs_in_line(shown, 0, shown, predicate))
     if path.is_symlink() and _symlink_leaves_project(path, project_root):
         output.warnings.append(f"skipped (symlink leaves the project): {shown}")
         return
@@ -381,7 +396,9 @@ def _consider_file(
     if text is None:
         return
     output.files_scanned += 1
-    output.findings.extend(_scan_text(text, shown, prepared, only_lines=line_filter))
+    output.findings.extend(
+        _scan_text(text, shown, prepared, only_lines=line_filter, predicate=predicate)
+    )
 
 
 def _read_text(
@@ -453,7 +470,9 @@ def _scan_text(
     prepared: _Prepared,
     *,
     only_lines: set[int] | None = None,
+    predicate=None,
 ) -> list[Finding]:
+    active = prepared.predicate if predicate is None else predicate
     lines = _split_lines(text)
     header = lines[: prepared.config.file_ignore_scan_lines]
     marker = prepared.config.file_ignore
@@ -468,7 +487,7 @@ def _scan_text(
             continue
         if any(pattern.search(line) for pattern in prepared.allow_line):
             continue
-        findings.extend(_runs_in_line(line, line_number, path, prepared.predicate))
+        findings.extend(_runs_in_line(line, line_number, path, active))
     return findings
 
 
