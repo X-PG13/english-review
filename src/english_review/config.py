@@ -30,8 +30,17 @@ _KNOWN_KEYS = frozenset(
         "max_bytes",
         "file_ignore_scan_lines",
         "allow_skipped",
+        "overrides",
     }
 )
+
+
+@dataclass(frozen=True)
+class ModeOverride:
+    """Use a different detection mode for paths that match ``include``."""
+
+    include: tuple[str, ...]
+    mode: str
 
 
 class UsageError(Exception):
@@ -52,6 +61,7 @@ class Config:
     max_bytes: int = DEFAULT_MAX_BYTES
     file_ignore_scan_lines: int = DEFAULT_FILE_IGNORE_SCAN_LINES
     allow_skipped: bool = False
+    overrides: tuple[ModeOverride, ...] = ()
 
     def merged(
         self,
@@ -179,6 +189,7 @@ def config_from_mapping(section: dict[str, object], *, source: str) -> Config:
     allow_codepoints = _as_codepoints(section.get("allow_codepoints", []), source)
     max_bytes = _as_int(section.get("max_bytes", DEFAULT_MAX_BYTES), "max_bytes", source, minimum=1)
     allow_skipped = _as_bool(section.get("allow_skipped", False), "allow_skipped", source)
+    overrides = _as_overrides(section.get("overrides", []), source)
     scan_lines = _as_int(
         section.get("file_ignore_scan_lines", DEFAULT_FILE_IGNORE_SCAN_LINES),
         "file_ignore_scan_lines",
@@ -197,6 +208,7 @@ def config_from_mapping(section: dict[str, object], *, source: str) -> Config:
         max_bytes=max_bytes,
         file_ignore_scan_lines=scan_lines,
         allow_skipped=allow_skipped,
+        overrides=tuple(overrides),
     )
 
 
@@ -233,6 +245,25 @@ def _as_string(value: object, key: str, source: str) -> str:
     if not isinstance(value, str):
         raise UsageError(f"{source}: {key} must be a string")
     return value
+
+
+def _as_overrides(value: object, source: str) -> list[ModeOverride]:
+    if not isinstance(value, list):
+        raise UsageError(f"{source}: overrides must be an array of tables")
+    found: list[ModeOverride] = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise UsageError(f"{source}: each override must be a table")
+        unknown = sorted(set(item) - {"include", "mode"})
+        if unknown:
+            names = ", ".join(unknown)
+            raise UsageError(f"{source}: unknown override key(s): {names}")
+        include = _as_strings(item.get("include", []), "overrides.include", source)
+        if not include:
+            raise UsageError(f"{source}: overrides.include must be a non-empty array")
+        mode = _as_mode(item.get("mode", "chinese"), source)
+        found.append(ModeOverride(include=tuple(include), mode=mode))
+    return found
 
 
 def _as_strings(value: object, key: str, source: str) -> list[str]:

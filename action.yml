@@ -1,0 +1,29 @@
+name: english-review
+description: Flag Chinese text so a repository stays English-only.
+inputs:
+  args:
+    description: Arguments passed to the english-review command.
+    required: false
+    default: .
+  python-version:
+    description: Python version used to install and run the checker.
+    required: false
+    default: "3.12"
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Install english-review
+      shell: bash
+      run: python -m pip install "${{ github.action_path }}"
+    - name: Run english-review
+      shell: bash
+      env:
+        ENGLISH_REVIEW_ARGS: ${{ inputs.args }}
+      run: |
+        # Arguments are split by the shell so callers can pass flags.
+        # shellcheck disable=SC2086
+        english-review $ENGLISH_REVIEW_ARGS

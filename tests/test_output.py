@@ -1,0 +1,84 @@
+"""Suggestions, SARIF, and per-path modes."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from english_review.cli import main
+from english_review.config import Config, parse_pyproject
+from english_review.scan import scan
+from support import chars
+
+HAN = 0x4E2D
+COMMA = 0xFF0C
+
+
+def test_suggest_and_fix_punctuation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "note.txt"
+    path.write_text("hello" + chars(COMMA) + "\n", encoding="utf-8")
+    assert main(["--no-config", "--suggest", "note.txt"]) == 1
+    suggestion = capsys.readouterr().out
+    assert "->" in suggestion
+    assert "," in suggestion
+    assert main(["--no-config", "--fix", "note.txt"]) == 0
+    captured = capsys.readouterr()
+    assert "fixed 1" in captured.err
+    assert path.read_text(encoding="utf-8") == "hello,\n"
+
+
+def test_fix_leaves_han(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "note.txt"
+    path.write_text(chars(HAN) + chars(COMMA) + "\n", encoding="utf-8")
+    assert main(["--no-config", "--fix", "note.txt"]) == 1
+    assert path.read_text(encoding="utf-8").startswith(chars(HAN))
+    assert "fixed 1" in capsys.readouterr().err
+
+
+def test_sarif_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "note.txt").write_text(chars(HAN) + "\n", encoding="utf-8")
+    assert main(["--no-config", "--format", "sarif", "note.txt"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["version"] == "2.1.0"
+    result = payload["runs"][0]["results"][0]
+    assert result["ruleId"] == "chinese-text"
+    region = result["locations"][0]["physicalLocation"]["region"]
+    assert region["startLine"] == 1
+    assert region["startColumn"] == 1
+
+
+def test_override_changes_mode_for_matching_paths(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "a.txt").write_text(chars(0x3042) + "\n", encoding="utf-8")
+    (tmp_path / "src.txt").write_text(chars(0x3042) + "\n", encoding="utf-8")
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        "\n".join(
+            [
+                "[tool.english-review]",
+                'mode = "chinese"',
+                "[[tool.english-review.overrides]]",
+                'include = ["docs/**"]',
+                'mode = "cjk"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    config = parse_pyproject(pyproject)
+    result = scan([tmp_path], config, project_root=tmp_path, display_root=tmp_path)
+    assert [item.path for item in result.findings] == ["docs/a.txt"]
+    assert result.findings[0].text == chars(0x3042)
+    assert isinstance(config, Config)

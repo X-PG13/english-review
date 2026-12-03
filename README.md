@@ -77,7 +77,9 @@ JSON output (`--format json`) looks like this. The `\u` escapes below are how th
 | Flag | Effect |
 | --- | --- |
 | `--mode chinese\|cjk\|non-ascii` | Overrides the configured mode. |
-| `--format text\|json` | Text is the default. |
+| `--format text\|json\|sarif` | Text is the default. `sarif` is SARIF 2.1.0 for GitHub code scanning. |
+| `--suggest` | Print `char -> ascii` for fullwidth and Chinese punctuation. |
+| `--fix` | Rewrite those marks to ASCII, then report anything left. |
 | `--config FILE` | Read this `pyproject.toml` instead of discovering one. |
 | `--no-config` | Ignore `pyproject.toml`. |
 | `--include GLOB` | Add an include pattern. Repeatable. |
@@ -195,7 +197,13 @@ file_ignore_scan_lines = 30
 allow_line_patterns = ["^KEEP "]
 allow_codepoints = ["U+4E00"]
 max_bytes = 5242880
+
+[[tool.english-review.overrides]]
+include = ["docs/**"]
+mode = "non-ascii"
 ```
+
+The first matching override selects the mode for that file. Later overrides are not consulted. CLI `--mode` still replaces the default mode and does not remove overrides.
 
 Include and exclude patterns use `/` separators and are relative to the directory that contains the config file.
 
@@ -205,6 +213,17 @@ Include and exclude patterns use `/` separators and are relative to the director
 - `name/**` matches that directory and everything under it.
 
 When `include` is non-empty, a file must match at least one include pattern and must not match an exclude pattern.
+
+## GitHub Actions
+
+```yaml
+- uses: actions/checkout@v7
+- uses: X-PG13/english-review@v0.1.0
+  with:
+    args: --format sarif .
+```
+
+The composite action installs this repository and runs `english-review`. `args` is the command tail. `python-version` defaults to 3.12.
 
 ## pre-commit
 
