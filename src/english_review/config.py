@@ -29,6 +29,7 @@ _KNOWN_KEYS = frozenset(
         "allow_codepoints",
         "max_bytes",
         "file_ignore_scan_lines",
+        "allow_skipped",
     }
 )
 
@@ -50,6 +51,7 @@ class Config:
     allow_codepoints: tuple[int, ...] = ()
     max_bytes: int = DEFAULT_MAX_BYTES
     file_ignore_scan_lines: int = DEFAULT_FILE_IGNORE_SCAN_LINES
+    allow_skipped: bool = False
 
     def merged(
         self,
@@ -58,11 +60,13 @@ class Config:
         include: tuple[str, ...] = (),
         exclude: tuple[str, ...] = (),
         max_bytes: int | None = None,
+        allow_skipped: bool | None = None,
     ) -> Config:
         """Return config with command-line overrides applied.
 
         ``--include`` and ``--exclude`` are appended to the configured
-        patterns. ``--mode`` and ``--max-bytes`` replace the configured values.
+        patterns. ``--mode``, ``--max-bytes``, and ``--allow-skipped`` replace
+        the configured values.
         """
         return replace(
             self,
@@ -70,6 +74,7 @@ class Config:
             include=self.include + include,
             exclude=self.exclude + exclude,
             max_bytes=self.max_bytes if max_bytes is None else max_bytes,
+            allow_skipped=self.allow_skipped if allow_skipped is None else allow_skipped,
         )
 
 
@@ -173,6 +178,7 @@ def config_from_mapping(section: dict[str, object], *, source: str) -> Config:
     )
     allow_codepoints = _as_codepoints(section.get("allow_codepoints", []), source)
     max_bytes = _as_int(section.get("max_bytes", DEFAULT_MAX_BYTES), "max_bytes", source, minimum=1)
+    allow_skipped = _as_bool(section.get("allow_skipped", False), "allow_skipped", source)
     scan_lines = _as_int(
         section.get("file_ignore_scan_lines", DEFAULT_FILE_IGNORE_SCAN_LINES),
         "file_ignore_scan_lines",
@@ -190,6 +196,7 @@ def config_from_mapping(section: dict[str, object], *, source: str) -> Config:
         allow_codepoints=tuple(allow_codepoints),
         max_bytes=max_bytes,
         file_ignore_scan_lines=scan_lines,
+        allow_skipped=allow_skipped,
     )
 
 
@@ -237,6 +244,12 @@ def _as_strings(value: object, key: str, source: str) -> list[str]:
             raise UsageError(f"{source}: {key} must be an array of non-empty strings")
         items.append(item)
     return items
+
+
+def _as_bool(value: object, key: str, source: str) -> bool:
+    if not isinstance(value, bool):
+        raise UsageError(f"{source}: {key} must be a boolean")
+    return value
 
 
 def _as_int(value: object, key: str, source: str, *, minimum: int) -> int:

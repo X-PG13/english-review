@@ -5,6 +5,13 @@ copy of the package version. The maintainer creates a matching git tag
 (`v0.1.0` for this release) after the commit is on `main`. pre-commit pins
 that tag.
 
+## Unreleased
+
+- Text files that are too large or cannot be decoded fail the run. `--allow-skipped` warns instead.
+- Decode BOM-less UTF-16 when NUL placement picks an endianness, and GB18030/GBK when the bytes are printable Chinese and not valid UTF-8.
+- Do not read a file symlink whose target is outside the project.
+- Report Chinese characters in a file path as line 0.
+
 ## 0.1.0
 
 Initial release.

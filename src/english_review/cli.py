@@ -18,7 +18,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="english-review",
         description=(
             "Scan files for Chinese text so a project can enforce English-only content. "
-            "Exits 0 when nothing is flagged, 1 when Chinese text is found, and 2 on usage errors."
+            "Exits 0 when nothing is flagged, 1 when Chinese text is found or a text file "
+            "was skipped, and 2 on usage errors."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
@@ -82,6 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="skip files larger than this many bytes (default: 5242880)",
     )
     parser.add_argument(
+        "--allow-skipped",
+        action="store_true",
+        default=None,
+        help="warn instead of failing when a text file is too large or cannot be decoded",
+    )
+    parser.add_argument(
         "-q",
         "--quiet",
         action="store_true",
@@ -131,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             include=tuple(args.include),
             exclude=tuple(args.exclude),
             max_bytes=args.max_bytes,
+            allow_skipped=True if args.allow_skipped else None,
         )
         for pattern in (*args.include, *args.exclude):
             if pattern.strip() == "":
@@ -155,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _emit(result: ScanOutput, *, mode: str, fmt: str, quiet: bool, verbose: bool) -> int:
-    status = 1 if result.findings else 0
+    status = 1 if result.findings or result.blocked else 0
     if quiet:
         return status
     for warning in result.warnings:

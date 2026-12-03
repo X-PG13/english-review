@@ -205,8 +205,9 @@ def test_max_bytes_flag(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     path = tmp_path / "big.txt"
     path.write_text("hello " + chars(HAN), encoding="utf-8")
     assert main(["--no-config", "--max-bytes", "0", str(path)]) == 2
-    assert main(["--no-config", "--max-bytes", "4", str(path)]) == 0
+    assert main(["--no-config", "--max-bytes", "4", str(path)]) == 1
     assert "larger than 4 bytes" in capsys.readouterr().err
+    assert main(["--no-config", "--allow-skipped", "--max-bytes", "4", str(path)]) == 0
 
 
 def test_python_module_entry(tmp_path: Path) -> None:

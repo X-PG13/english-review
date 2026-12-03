@@ -183,7 +183,8 @@ def test_binary_extension_nul_and_invalid_utf8(tmp_path: Path) -> None:
     result = _scan(tmp_path)
     assert result.findings == []
     assert result.files_scanned == 0
-    assert any("not valid utf-8" in warning for warning in result.warnings)
+    assert any("not valid UTF-8" in warning for warning in result.warnings)
+    assert result.blocked
     assert not any("pic.png" in warning or "data.txt" in warning for warning in result.warnings)
 
 
@@ -206,6 +207,7 @@ def test_oversized_file_is_skipped_with_a_warning(tmp_path: Path) -> None:
     assert result.findings == []
     assert result.files_scanned == 0
     assert result.warnings and "larger than 4 bytes" in result.warnings[0]
+    assert result.blocked == result.warnings
 
 
 def test_exclude_matches_a_directory_name_anywhere(tmp_path: Path) -> None:
@@ -252,6 +254,59 @@ def test_directory_symlinks_are_not_followed_unless_named(tmp_path: Path) -> Non
     assert walked.findings == []
     named = scan([project / "link"], Config(), project_root=project, display_root=project)
     assert len(named.findings) == 1
+
+
+def test_utf16_be_without_bom_is_not_byte_swapped(tmp_path: Path) -> None:
+    path = tmp_path / "be.txt"
+    path.write_bytes("hello".encode("utf-16-be"))
+    result = _scan(path)
+    assert result.findings == []
+    assert result.files_scanned == 1
+
+
+def test_gb18030_and_utf16_without_bom(tmp_path: Path) -> None:
+    legacy = tmp_path / "legacy.txt"
+    legacy.write_bytes(("hello " + chars(HAN)).encode("gb18030"))
+    wide = tmp_path / "wide-le.txt"
+    wide.write_bytes(("see " + chars(WEN)).encode("utf-16-le"))
+    result = _scan(tmp_path)
+    assert sorted(item.text for item in result.findings) == [chars(HAN), chars(WEN)]
+    assert result.blocked == []
+
+
+def test_chinese_file_name_is_flagged(tmp_path: Path) -> None:
+    path = tmp_path / (chars(HAN) + ".txt")
+    path.write_text("english\n", encoding="utf-8")
+    result = _scan(path)
+    assert len(result.findings) == 1
+    assert result.findings[0].line == 0
+    assert result.findings[0].text == chars(HAN)
+    assert result.files_scanned == 1
+
+
+def test_file_symlink_outside_the_project_is_not_read(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text(chars(HAN) + "\n", encoding="utf-8")
+    project = tmp_path / "proj"
+    project.mkdir()
+    link = project / "link.txt"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    result = scan([project], Config(), project_root=project, display_root=project)
+    assert result.findings == []
+    assert any("symlink leaves the project" in warning for warning in result.warnings)
+
+
+def test_allow_skipped_keeps_an_undecodable_file_from_failing(tmp_path: Path) -> None:
+    path = tmp_path / "broken.txt"
+    path.write_bytes(b"\x80\x81\x82")
+    blocked = _scan(path)
+    assert blocked.blocked
+    allowed = _scan(path, Config(allow_skipped=True))
+    assert allowed.blocked == []
+    assert allowed.warnings
 
 
 def test_duplicate_paths_are_reported_once(tmp_path: Path) -> None:
