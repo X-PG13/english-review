@@ -215,12 +215,14 @@ def test_python_module_entry(tmp_path: Path) -> None:
     path.write_text("hello " + chars(HAN) + "\n", encoding="utf-8")
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONIOENCODING"] = "utf-8"
     completed = subprocess.run(
         [sys.executable, "-m", "english_review", "--no-config", str(path)],
         cwd=tmp_path,
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert completed.returncode == 1
@@ -234,6 +236,7 @@ def test_python_module_entry(tmp_path: Path) -> None:
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert completed.returncode == 0

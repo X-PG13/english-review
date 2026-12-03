@@ -253,7 +253,7 @@ repos:
 
 That local hook expects `english-review` on `PATH` (`pip install english-review`). Extra CLI flags go in `args`.
 
-This repository's CI installs the package and runs `pre-commit run --all-files`, and also runs `english-review .` on each Python version in the test matrix.
+This repository's CI installs the package and runs `pre-commit run --all-files`, and also runs `english-review .` on Python 3.9 through 3.14, including macOS and Windows. Coverage for `english_review` has to stay at or above 85 percent. Dependabot updates pip and GitHub Actions weekly.
 
 ## Development
 
